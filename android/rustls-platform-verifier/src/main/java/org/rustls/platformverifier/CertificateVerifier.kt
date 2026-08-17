@@ -39,6 +39,17 @@ private enum class StatusCode(val value: Int) {
     InvalidExtension(6),
 }
 
+private fun revocationFailureStatus(
+    reason: CertPathValidatorException.Reason
+): StatusCode = when (reason) {
+    CertPathValidatorException.BasicReason.REVOKED -> StatusCode.Revoked
+    CertPathValidatorException.BasicReason.UNDETERMINED_REVOCATION_STATUS,
+    CertPathValidatorException.BasicReason.UNSPECIFIED -> StatusCode.Ok
+    CertPathValidatorException.BasicReason.EXPIRED,
+    CertPathValidatorException.BasicReason.NOT_YET_VALID -> StatusCode.Expired
+    else -> StatusCode.UnknownCert
+}
+
 // Marked private as this is not meant to be used in Android code.
 private class VerificationResult(
     status: StatusCode,
@@ -357,15 +368,7 @@ internal object CertificateVerifier {
             try {
                 validator.validate(certFactory.generateCertPath(validChain), parameters)
             } catch (e: CertPathValidatorException) {
-                // LetsEncrypt no longer include OCSP information (as OCSP is being deprecated) which Android is not
-                // happy with since it *only* tries OCSP by default. We aren't 100% decided on how to fix this yet for real
-                // (see https://github.com/rustls/rustls-platform-verifier/pull/179) so for now we implement an out for
-                // tests to allow regular maintenance to proceed.
-                if (BuildConfig.TEST && e.reason == CertPathValidatorException.BasicReason.UNSPECIFIED) {
-                    return VerificationResult(StatusCode.Ok)
-                }
-
-                return VerificationResult(StatusCode.Revoked, e.toString())
+                return VerificationResult(revocationFailureStatus(e.reason), e.toString())
             }
         } else {
             // This is allowed to be skipped since revocation checking is best-effort.
