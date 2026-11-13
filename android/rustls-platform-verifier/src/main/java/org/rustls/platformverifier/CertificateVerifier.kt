@@ -40,14 +40,38 @@ private enum class StatusCode(val value: Int) {
 }
 
 private fun revocationFailureStatus(
-    reason: CertPathValidatorException.Reason
+    reason: CertPathValidatorException.Reason,
+    endEntity: X509Certificate,
 ): StatusCode = when (reason) {
     CertPathValidatorException.BasicReason.REVOKED -> StatusCode.Revoked
-    CertPathValidatorException.BasicReason.UNDETERMINED_REVOCATION_STATUS,
-    CertPathValidatorException.BasicReason.UNSPECIFIED -> StatusCode.Ok
+    CertPathValidatorException.BasicReason.UNDETERMINED_REVOCATION_STATUS -> StatusCode.Ok
+    // Java's catch-all. Android reports it for a certificate with no OCSP responder, such as
+    // Let's Encrypt's, which has nothing to check; for one that names an OCSP or CRL address
+    // it hides a check that failed, so the certificate is refused.
+    CertPathValidatorException.BasicReason.UNSPECIFIED ->
+        if (namesRevocationSource(endEntity)) StatusCode.UnknownCert else StatusCode.Ok
     CertPathValidatorException.BasicReason.EXPIRED,
     CertPathValidatorException.BasicReason.NOT_YET_VALID -> StatusCode.Expired
     else -> StatusCode.UnknownCert
+}
+
+private const val CRL_DISTRIBUTION_POINTS_OID = "2.5.29.31"
+private const val AUTHORITY_INFO_ACCESS_OID = "1.3.6.1.5.5.7.1.1"
+
+// DER of the id-ad-ocsp access method (1.3.6.1.5.5.7.48.1), with its tag and length.
+private val OCSP_ACCESS_METHOD = byteArrayOf(
+    0x06, 0x08, 0x2B, 0x06, 0x01, 0x05, 0x05, 0x07, 0x30, 0x01
+)
+
+// Whether the certificate names a CRL distribution point or an OCSP responder.
+private fun namesRevocationSource(certificate: X509Certificate): Boolean {
+    if (certificate.getExtensionValue(CRL_DISTRIBUTION_POINTS_OID) != null) {
+        return true
+    }
+    val accessInfo = certificate.getExtensionValue(AUTHORITY_INFO_ACCESS_OID) ?: return false
+    return (0..accessInfo.size - OCSP_ACCESS_METHOD.size).any { start ->
+        OCSP_ACCESS_METHOD.indices.all { accessInfo[start + it] == OCSP_ACCESS_METHOD[it] }
+    }
 }
 
 // Marked private as this is not meant to be used in Android code.
@@ -368,7 +392,7 @@ internal object CertificateVerifier {
             try {
                 validator.validate(certFactory.generateCertPath(validChain), parameters)
             } catch (e: CertPathValidatorException) {
-                return VerificationResult(revocationFailureStatus(e.reason), e.toString())
+                return VerificationResult(revocationFailureStatus(e.reason, endEntity), e.toString())
             }
         } else {
             // This is allowed to be skipped since revocation checking is best-effort.
